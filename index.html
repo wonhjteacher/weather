@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>세계 랜드마크 날씨</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  /* 상세 화면 배경이 부드럽게 바뀌도록 */
+  #detail { transition: background-image .4s ease; }
+  /* 시계 숫자가 초마다 흔들리지 않게 고정폭 숫자 */
+  .tabular { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body class="bg-slate-100 text-slate-900">
+
+<!-- ══════════════ 화면 A — 리스트 ══════════════ -->
+<div id="listView" class="max-w-6xl mx-auto px-4 py-6">
+
+  <h1 class="text-2xl sm:text-3xl font-bold mb-4">세계 랜드마크 날씨</h1>
+
+  <!-- 검색창 -->
+  <input id="search" type="search" placeholder="🔎 랜드마크·도시·나라 검색"
+         class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 mb-3
+                outline-none focus:ring-2 focus:ring-sky-400" />
+
+  <!-- 필터 칩 (flex-wrap 이라 모바일에서 줄바꿈되고 넘치지 않는다) -->
+  <div id="continentChips" class="flex flex-wrap gap-2 mb-2"></div>
+  <div class="flex flex-wrap gap-2 mb-4">
+    <div id="weatherChips" class="flex flex-wrap gap-2"></div>
+    <span class="w-px bg-slate-300 mx-1 hidden sm:block"></span>
+    <div id="dayNightChips" class="flex flex-wrap gap-2"></div>
+  </div>
+
+  <!-- 정렬 + 결과 개수 -->
+  <div class="flex items-center justify-between gap-3 mb-4">
+    <select id="sort" class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+      <option value="hot">더운 곳부터</option>
+      <option value="cold">추운 곳부터</option>
+    </select>
+    <p id="count" class="text-sm text-slate-600 tabular">불러오는 중…</p>
+  </div>
+
+  <!-- 카드 그리드 (데스크탑 4열 / 태블릿 3열 / 모바일 2열) -->
+  <div id="grid" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3"></div>
+
+  <!-- 결과 없음 -->
+  <div id="empty" class="hidden text-center py-16">
+    <p class="text-slate-600 mb-4">조건에 맞는 곳이 없습니다. 필터를 하나 풀어보세요.</p>
+    <button id="resetBtn" class="rounded-lg bg-slate-900 text-white px-4 py-2 text-sm">전체 보기</button>
+  </div>
+
+  <!-- 에러 -->
+  <div id="error" class="hidden text-center py-16">
+    <p class="font-semibold mb-1">날씨를 불러오지 못했습니다.</p>
+    <p id="errorReason" class="text-sm text-slate-500 mb-4"></p>
+    <button id="retryBtn" class="rounded-lg bg-slate-900 text-white px-4 py-2 text-sm">다시 시도</button>
+  </div>
+</div>
+
+<!-- ══════════════ 화면 B — 상세 (전체화면) ══════════════ -->
+<div id="detail" class="hidden fixed inset-0 z-50 overflow-y-auto">
+  <div class="min-h-full flex flex-col px-6 py-6">
+    <button id="backBtn" class="self-start text-sm opacity-80 hover:opacity-100">← 목록으로</button>
+    <div class="flex-1 flex flex-col items-center justify-center text-center gap-1 py-8">
+      <h2 id="dName" class="text-3xl sm:text-4xl font-bold"></h2>
+      <p id="dPlace" class="opacity-80 mb-6"></p>
+      <div id="dEmoji" class="text-7xl sm:text-8xl leading-none"></div>
+      <div id="dTemp" class="text-6xl sm:text-7xl font-bold tabular"></div>
+      <div id="dGroup" class="text-xl mb-6"></div>
+      <p id="dSub" class="opacity-80 text-sm sm:text-base mb-10"></p>
+      <div id="dClock" class="text-4xl sm:text-5xl font-light tabular tracking-widest"></div>
+      <p id="dDate" class="opacity-80 mt-1"></p>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════
+   ① 상수 — PRD 6절의 규칙을 그대로 옮겨 놓은 곳
+   ═══════════════════════════════════════════════════════════ */
+
+const CONTINENTS = ['아시아', '유럽', '북미', '남미', '아프리카', '오세아니아'];
+const WEATHERS   = ['맑음', '흐림', '비', '눈'];
+const EMOJI      = { 맑음: '☀️', 흐림: '☁️', 비: '🌧️', 눈: '❄️' };
+const WEEKDAY    = ['일', '월', '화', '수', '목', '금', '토'];
+
+// 시간대별 바탕 그라데이션 + 그 위에 올릴 글자 톤
+const BASE = {
+  새벽: { image: 'linear-gradient(160deg,#3b2f63 0%,#7b5aa6 45%,#f6b28a 100%)', tone: 'light' },
+  낮:   { image: 'linear-gradient(160deg,#3fa2dd 0%,#a9d9f5 55%,#f4fbff 100%)', tone: 'dark'  },
+  노을: { image: 'linear-gradient(160deg,#f59e4b 0%,#e0575f 50%,#7a2e6b 100%)', tone: 'light' },
+  밤:   { image: 'linear-gradient(160deg,#16204a 0%,#0a0f24 60%,#05060d 100%)', tone: 'light' },
+};
+
+// 날씨 보정 — 바탕 위에 한 겹 덮는다 (맑음은 그대로)
+const OVERLAY = {
+  맑음: null,
+  흐림: 'linear-gradient(0deg,rgba(118,124,136,.30),rgba(118,124,136,.30))',
+  비:   'linear-gradient(0deg,rgba(10,30,70,.45),rgba(10,30,70,.45))',
+  눈:   'linear-gradient(0deg,rgba(226,240,255,.38),rgba(226,240,255,.38))',
+  // 밤에까지 눈을 세게 덮으면 밤으로 안 보인다 → 밤에는 약하게만
+  눈밤: 'linear-gradient(0deg,rgba(214,232,255,.18),rgba(214,232,255,.18))',
+};
+
+/* ═══════════════════════════════════════════════════════════
+   ② 순수 함수 — 값을 넣으면 값이 나온다 (화면을 건드리지 않는다)
+   ═══════════════════════════════════════════════════════════ */
+
+// WMO 날씨 코드를 네 그룹 중 하나로 (PRD 날씨 코드 그룹 표)
+function weatherGroup(code) {
+  if (code === 0 || code === 1) return '맑음';
+  if ([2, 3, 45, 48].includes(code)) return '흐림';
+  if (code >= 71 && code <= 77) return '눈';
+  if (code === 85 || code === 86) return '눈';
+  if (code >= 51 && code <= 67) return '비';
+  if (code >= 80 && code <= 82) return '비';
+  if (code >= 95 && code <= 99) return '비';
+  return '흐림';
+}
+
+// 그 도시의 "지금"을 만든다.
+// 지금 이 순간(UTC)에 도시의 시차만큼 더한 뒤 getUTC~ 로 읽으면 현지 시각이 된다.
+function localNow(offsetSeconds) {
+  return new Date(Date.now() + offsetSeconds * 1000);
+}
+
+// 현지 시각(시)을 네 시간대 중 하나로
+function timeBand(hour) {
+  if (hour >= 5  && hour < 8)  return '새벽';
+  if (hour >= 8  && hour < 17) return '낮';
+  if (hour >= 17 && hour < 20) return '노을';
+  return '밤';
+}
+
+// 시간대(바탕) × 날씨(보정) → 배경 그라데이션과 글자 톤
+function backgroundFor(band, group) {
+  const base = BASE[band];
+  const over = OVERLAY[group === '눈' && band === '밤' ? '눈밤' : group];
+  let tone = base.tone;
+  if (group === '비') tone = 'light';                      // 비는 항상 어두워진다
+  if (group === '눈' && band !== '밤') tone = 'dark';       // 눈은 창백해진다
+  return { image: over ? over + ',' + base.image : base.image, tone };
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ③ 상태 — 화면을 다시 그리는 데 필요한 값 전부
+   ═══════════════════════════════════════════════════════════ */
+
+let places = [];        // 랜드마크 20개 + 날씨를 합쳐 놓은 배열 (여기서만 걸러 쓴다)
+
+const state = {
+  q: '',                      // 검색어
+  continents: new Set(),      // 선택한 대륙 (비어 있으면 전체)
+  weathers: new Set(),        // 선택한 날씨 (비어 있으면 전체)
+  dayNight: null,             // null | 'day' | 'night'
+  sort: 'hot',                // 'hot' | 'cold'
+  selectedId: null,           // 상세로 열려 있는 랜드마크
+};
+
+/* ═══════════════════════════════════════════════════════════
+   ④ 데이터 불러오기 — 페이지에 들어올 때 딱 한 번
+   ═══════════════════════════════════════════════════════════ */
+
+async function load() {
+  showLoading();
+  try {
+    // (1) 우리가 만든 고정 데이터
+    const res1 = await fetch('./landmarks.json');
+    if (!res1.ok) throw new Error('landmarks.json 을 읽지 못했습니다 (' + res1.status + ')');
+    const landmarks = await res1.json();
+
+    // (2) 좌표 20개를 쉼표로 이어 붙여 한 번에 요청한다 (20번 부르지 않는다)
+    const url = 'https://api.open-meteo.com/v1/forecast'
+      + '?latitude='  + landmarks.map(l => l.lat).join(',')
+      + '&longitude=' + landmarks.map(l => l.lon).join(',')
+      + '&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day'
+      + '&wind_speed_unit=ms'   // 기본값은 km/h 라서 m/s 로 바꿔 받는다
+      + '&timezone=auto';       // 각 좌표의 현지 시간대로
+
+    const res2 = await fetch(url);
+    if (!res2.ok) throw new Error('날씨 서버가 응답하지 않습니다 (' + res2.status + ')');
+    const data = await res2.json();
+
+    // (3) 응답은 요청한 좌표 순서 그대로 온다 → 같은 순번끼리 합친다
+    const rows = Array.isArray(data) ? data : [data];
+    if (rows.length !== landmarks.length) throw new Error('받아온 날씨 개수가 맞지 않습니다');
+
+    places = landmarks.map((l, i) => {
+      const c = rows[i].current;
+      return {
+        ...l,
+        temp:     Math.round(c.temperature_2m),
+        feels:    Math.round(c.apparent_temperature),
+        humidity: c.relative_humidity_2m,
+        wind:     Math.round(c.wind_speed_10m),
+        isDay:    c.is_day === 1,               // 낮/밤은 직접 계산하지 않고 API 값을 쓴다
+        group:    weatherGroup(c.weather_code),
+        offset:   rows[i].utc_offset_seconds,   // 실시간 시계의 기준
+      };
+    });
+
+    render();
+  } catch (err) {
+    // 인터넷이 끊기면 브라우저는 'Failed to fetch' 라고만 알려준다 → 사람이 읽을 말로 바꾼다
+    showError(err.message === 'Failed to fetch'
+      ? '인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+      : err.message);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ⑤ 검색 → 필터 → 정렬
+      검색과 필터는 개수가 줄고, 정렬은 개수가 그대로다.
+   ═══════════════════════════════════════════════════════════ */
+
+function visiblePlaces() {
+  const q = state.q.trim().toLowerCase();
+
+  // 검색 — 개수가 줄어든다
+  let result = places.filter(p =>
+    !q || (p.name + p.city + p.country).toLowerCase().includes(q)
+  );
+
+  // 필터 — 개수가 줄어든다 (칩을 하나도 안 눌렀으면 통과)
+  result = result.filter(p => {
+    if (state.continents.size && !state.continents.has(p.continent)) return false;
+    if (state.weathers.size   && !state.weathers.has(p.group))       return false;
+    if (state.dayNight === 'day'   && !p.isDay) return false;
+    if (state.dayNight === 'night' &&  p.isDay) return false;
+    return true;
+  });
+
+  // 정렬 — 개수는 그대로, 순서만 바뀐다
+  return result.sort((a, b) => state.sort === 'hot' ? b.temp - a.temp : a.temp - b.temp);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ⑥ 화면 그리기
+   ═══════════════════════════════════════════════════════════ */
+
+const $ = id => document.getElementById(id);
+
+const CHIP_OFF = 'rounded-full border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50';
+const CHIP_ON  = 'rounded-full border border-slate-900 bg-slate-900 text-white px-3 py-1.5 text-sm';
+
+// 칩 버튼을 한 번만 만들어 둔다 (누를 때마다 상태를 뒤집고 다시 그린다)
+function buildChips() {
+  const make = (parent, items, isOn, onClick) => {
+    parent.innerHTML = '';
+    items.forEach(item => {
+      const b = document.createElement('button');
+      b.textContent = item.label;
+      b.dataset.value = item.value;
+      b.onclick = () => { onClick(item.value); render(); };
+      parent.appendChild(b);
+    });
+    parent._isOn = isOn;
+  };
+
+  make($('continentChips'), CONTINENTS.map(c => ({ label: c, value: c })),
+    v => state.continents.has(v),
+    v => state.continents.has(v) ? state.continents.delete(v) : state.continents.add(v));
+
+  make($('weatherChips'), WEATHERS.map(w => ({ label: EMOJI[w] + w, value: w })),
+    v => state.weathers.has(v),
+    v => state.weathers.has(v) ? state.weathers.delete(v) : state.weathers.add(v));
+
+  make($('dayNightChips'), [{ label: '🌞낮', value: 'day' }, { label: '🌙밤', value: 'night' }],
+    v => state.dayNight === v,
+    v => state.dayNight = (state.dayNight === v ? null : v));   // 한 번 더 누르면 해제
+}
+
+// 눌린 칩만 색을 바꿔준다
+function paintChips() {
+  ['continentChips', 'weatherChips', 'dayNightChips'].forEach(id => {
+    const box = $(id);
+    [...box.children].forEach(b => b.className = box._isOn(b.dataset.value) ? CHIP_ON : CHIP_OFF);
+  });
+}
+
+function cardHTML(p) {
+  return `
+    <button data-id="${p.id}"
+            class="card text-left bg-white rounded-2xl p-3 shadow-sm hover:shadow-md
+                   hover:-translate-y-0.5 transition w-full">
+      <div class="flex items-start justify-between">
+        <span class="text-3xl">${p.emoji}</span>
+        <span class="text-xs text-slate-600 tabular whitespace-nowrap">${p.temp}°${EMOJI[p.group]}</span>
+      </div>
+      <p class="mt-2 font-semibold leading-tight break-keep">${p.name}</p>
+      <p class="text-xs text-slate-500">${p.city}</p>
+      <p class="text-xs text-slate-400">${p.country}</p>
+    </button>`;
+}
+
+function render() {
+  paintChips();
+
+  const list = visiblePlaces();
+  $('count').textContent = `총 ${places.length}곳 중 ${list.length}곳`;
+
+  $('error').classList.add('hidden');
+  $('empty').classList.toggle('hidden', list.length > 0);
+  $('grid').innerHTML = list.map(cardHTML).join('');
+
+  // 카드 클릭 → 상세 화면
+  $('grid').querySelectorAll('.card').forEach(el => {
+    el.onclick = () => openDetail(Number(el.dataset.id));
+  });
+}
+
+/* 화면 상태 — 로딩 / 에러 */
+
+function showLoading() {
+  $('count').textContent = '불러오는 중…';
+  $('empty').classList.add('hidden');
+  $('error').classList.add('hidden');
+  $('grid').innerHTML = Array.from({ length: 20 }, () => `
+    <div class="bg-white rounded-2xl p-3 shadow-sm animate-pulse">
+      <div class="h-8 w-8 bg-slate-200 rounded-lg"></div>
+      <div class="h-4 bg-slate-200 rounded mt-3"></div>
+      <div class="h-3 bg-slate-200 rounded mt-2 w-2/3"></div>
+      <div class="h-3 bg-slate-200 rounded mt-1 w-1/2"></div>
+    </div>`).join('');
+}
+
+function showError(reason) {
+  $('grid').innerHTML = '';
+  $('count').textContent = '';
+  $('empty').classList.add('hidden');
+  $('errorReason').textContent = reason;
+  $('error').classList.remove('hidden');
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ⑦ 상세 화면 — 배경 연출과 실시간 시계
+   ═══════════════════════════════════════════════════════════ */
+
+let clockTimer = null;
+
+function openDetail(id) {
+  const p = places.find(x => x.id === id);
+  if (!p) return;
+  state.selectedId = id;
+
+  $('dName').textContent  = p.name;
+  $('dPlace').textContent = `${p.city} · ${p.country}`;
+  $('dEmoji').textContent = EMOJI[p.group];
+  $('dTemp').textContent  = `${p.temp}°`;
+  $('dGroup').textContent = p.group;
+  $('dSub').textContent   = `체감 ${p.feels}° · 습도 ${p.humidity}% · 바람 ${p.wind}m/s`;
+
+  // 배경: 그 도시의 현지 시간대 × 날씨
+  const hour = localNow(p.offset).getUTCHours();
+  const bg = backgroundFor(timeBand(hour), p.group);
+  const detail = $('detail');
+  detail.style.backgroundImage = bg.image;
+  detail.className = 'fixed inset-0 z-50 overflow-y-auto ' +
+    (bg.tone === 'light' ? 'text-white' : 'text-slate-900');
+
+  tick();                                   // 첫 1초를 기다리지 않도록 즉시 한 번
+  clockTimer = setInterval(tick, 1000);
+  history.pushState({ detail: id }, '');    // 뒤로가기로 닫을 수 있게 기록을 하나 쌓는다
+}
+
+// 1초마다 그 도시의 현재 시각을 다시 쓴다
+function tick() {
+  const p = places.find(x => x.id === state.selectedId);
+  if (!p) return;
+  const d = localNow(p.offset);
+  const h = d.getUTCHours();
+  const pad = n => String(n).padStart(2, '0');
+  $('dClock').textContent = `${pad(h)} : ${pad(d.getUTCMinutes())} : ${pad(d.getUTCSeconds())}`;
+  $('dDate').textContent  = `${WEEKDAY[d.getUTCDay()]}요일 ${h < 12 ? '오전' : '오후'}`;
+}
+
+function closeDetail() {
+  state.selectedId = null;
+  clearInterval(clockTimer);                // 목록으로 돌아가면 시계를 멈춘다
+  clockTimer = null;
+  $('detail').classList.add('hidden');
+}
+
+/* ═══════════════════════════════════════════════════════════
+   ⑧ 이벤트 연결
+   ═══════════════════════════════════════════════════════════ */
+
+$('search').oninput = e => { state.q = e.target.value; render(); };
+$('sort').onchange  = e => { state.sort = e.target.value; render(); };
+
+$('resetBtn').onclick = () => {                 // 결과 없음 → 전체 보기
+  state.q = '';
+  $('search').value = '';
+  state.continents.clear();
+  state.weathers.clear();
+  state.dayNight = null;
+  render();
+};
+
+$('retryBtn').onclick = load;
+
+// 닫기는 세 가지 모두 history.back() 한 곳으로 모은다
+$('backBtn').onclick = () => history.back();
+addEventListener('keydown', e => { if (e.key === 'Escape' && state.selectedId) history.back(); });
+addEventListener('popstate', closeDetail);
+
+buildChips();
+load();
+</script>
+</body>
+</html>
