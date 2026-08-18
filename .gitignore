@@ -1,0 +1,12 @@
+# macOS
+.DS_Store
+
+# Vercel
+.vercel/
+
+# 에디터
+.idea/
+.vscode/
+
+# 로그
+*.log
